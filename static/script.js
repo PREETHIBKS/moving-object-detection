@@ -1,22 +1,15 @@
 const homePage = document.getElementById("homePage");
-
 const detectPage = document.getElementById("detectPage");
-
 const startBtn = document.getElementById("startBtn");
-
 const stopBtn = document.getElementById("stopBtn");
-
 const video = document.getElementById("video");
-
 const canvas = document.getElementById("canvas");
-
 const ctx = canvas.getContext("2d");
 
 let stream;
+let animationId;
 
-let interval;
-
-let processing = false;
+let backgroundSubtractor;
 
 /* START */
 
@@ -32,37 +25,52 @@ startBtn.onclick = async () => {
 
     video.srcObject = stream;
 
-    interval = setInterval(sendFrame, 80);
+    video.onloadedmetadata = () => {
+
+        video.play();
+
+        startDetection();
+    };
 };
 
 /* STOP */
 
 stopBtn.onclick = () => {
 
-    clearInterval(interval);
+    cancelAnimationFrame(animationId);
 
-    stream.getTracks().forEach(track => track.stop());
+    if(stream){
+
+        stream.getTracks().forEach(track => track.stop());
+    }
 
     detectPage.style.display = "none";
 
     homePage.style.display = "flex";
 };
 
-/* SEND FRAME */
+/* START DETECTION */
 
-async function sendFrame(){
-
-    if(processing) return;
-
-    if(video.videoWidth === 0) return;
-
-    processing = true;
+function startDetection(){
 
     const ratio = video.videoWidth / video.videoHeight;
 
-    canvas.width = 900;
+    canvas.width = 640;
 
-    canvas.height = 900 / ratio;
+    canvas.height = 640 / ratio;
+
+    backgroundSubtractor = new cv.BackgroundSubtractorMOG2(
+        100,
+        25,
+        false
+    );
+
+    processVideo();
+}
+
+/* PROCESS VIDEO */
+
+function processVideo(){
 
     ctx.drawImage(
         video,
@@ -72,40 +80,108 @@ async function sendFrame(){
         canvas.height
     );
 
-    const image = canvas.toDataURL(
-        "image/jpeg",
-        0.7
+    let src = cv.imread(canvas);
+
+    let gray = new cv.Mat();
+
+    let blur = new cv.Mat();
+
+    let fgmask = new cv.Mat();
+
+    let thresh = new cv.Mat();
+
+    cv.cvtColor(
+        src,
+        gray,
+        cv.COLOR_RGBA2GRAY
     );
 
-    const response = await fetch("/detect",{
+    cv.GaussianBlur(
+        gray,
+        blur,
+        new cv.Size(15,15),
+        0
+    );
 
-        method:"POST",
+    backgroundSubtractor.apply(
+        blur,
+        fgmask
+    );
 
-        headers:{
-            "Content-Type":"application/json"
-        },
+    cv.threshold(
+        fgmask,
+        thresh,
+        200,
+        255,
+        cv.THRESH_BINARY
+    );
 
-        body:JSON.stringify({
-            image:image
-        })
-    });
+    let contours = new cv.MatVector();
 
-    const data = await response.json();
+    let hierarchy = new cv.Mat();
 
-    const img = new Image();
+    cv.findContours(
+        thresh,
+        contours,
+        hierarchy,
+        cv.RETR_EXTERNAL,
+        cv.CHAIN_APPROX_SIMPLE
+    );
 
-    img.src = data.image;
+    let motionDetected = false;
 
-    img.onload = () => {
+    for(let i=0;i<contours.size();i++){
 
-        ctx.drawImage(
-            img,
-            0,
-            0,
-            canvas.width,
-            canvas.height
+        let contour = contours.get(i);
+
+        let area = cv.contourArea(contour);
+
+        if(area < 800){
+            continue;
+        }
+
+        motionDetected = true;
+
+        let rect = cv.boundingRect(contour);
+
+        cv.rectangle(
+            src,
+            new cv.Point(rect.x, rect.y),
+            new cv.Point(rect.x + rect.width, rect.y + rect.height),
+            [0,255,0,255],
+            3
         );
+    }
 
-        processing = false;
-    };
+    /* TEXT */
+
+    const text = motionDetected
+        ? "MOVING OBJECT DETECTED"
+        : "NORMAL";
+
+    const color = motionDetected
+        ? [255,0,0,255]
+        : [0,180,0,255];
+
+    cv.putText(
+        src,
+        text,
+        new cv.Point(20,45),
+        cv.FONT_HERSHEY_SIMPLEX,
+        1,
+        color,
+        3
+    );
+
+    cv.imshow(canvas, src);
+
+    src.delete();
+    gray.delete();
+    blur.delete();
+    fgmask.delete();
+    thresh.delete();
+    contours.delete();
+    hierarchy.delete();
+
+    animationId = requestAnimationFrame(processVideo);
 }
